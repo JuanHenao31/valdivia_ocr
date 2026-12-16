@@ -1,7 +1,7 @@
 # Despliegue — OCR Excel (Valdivia)
 
 Mismo VPS Hetzner y mismo patrón que *electricos*: stack propio con Docker Compose,
-**sin base de datos**, detrás del **Caddy compartido** de inmobiliaria.
+**PostgreSQL propio** (lecturas y alias), detrás del **Caddy compartido** de inmobiliaria.
 
 ```
 WhatsApp ─▶ YCloud ─POST─▶ https://excel.techapoli.com/webhooks/ycloud
@@ -43,10 +43,20 @@ todo se decide en el nivel 1, sin costo.
    ```bash
    sudo mkdir -p /opt/ocr-excel && sudo chown $DEPLOY_USER /opt/ocr-excel
    # cree /opt/ocr-excel/.env a partir de deploy/.env.example (OPENAI_API_KEY, YCLOUD_*,
-   # DOWNLOAD_URL_SECRET, PUBLIC_BASE_URL=https://excel.techapoli.com, YCLOUD_ENABLED=true)
+   # POSTGRES_PASSWORD (sin ella el compose no arranca), ADMIN_TOKEN, DOWNLOAD_URL_SECRET, PUBLIC_BASE_URL=https://excel.techapoli.com, YCLOUD_ENABLED=true)
    ```
 5. YCloud (dashboard → Webhooks): endpoint `https://excel.techapoli.com/webhooks/ycloud`,
    evento `whatsapp.inbound_message.received`; copie el secreto `whsec_…` a `YCLOUD_WEBHOOK_SECRET`.
+
+## Excel corregido (aprendizaje de alias)
+
+```bash
+curl -H "X-Admin-Token: $ADMIN_TOKEN" --form "file=@planillas_corregido.xlsx" \
+  https://excel.techapoli.com/api/v1/planillas/corregido
+```
+
+Aprende solo de celdas cambiadas hacia un valor oficial y responde qué aprendió y qué no. El
+archivo debe ser el que generó el sistema: lleva una columna oculta `ID fila`.
 
 ## CI/CD
 

@@ -61,6 +61,10 @@ class Settings(BaseSettings):
             return self.platano_precios[cliente.strip().upper()]
         return self.platano_precio_kg
 
+    # Aprendizaje de alias (Excel corregido). Sin database_url el servicio trabaja sin base.
+    database_url: str = ""
+    admin_token: str = ""  # cabecera X-Admin-Token de /planillas/corregido; vacío = endpoint cerrado
+
     # Umbrales del semáforo (app/services/semaforo.py)
     ocr_conf_threshold: int = 70  # 0-100, confianza auto-reportada por el OCR
     jev_support_threshold: float = 0.7  # 0-1, confianza calibrada de Jev

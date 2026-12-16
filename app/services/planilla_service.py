@@ -18,6 +18,7 @@ Reglas:
 """
 
 import unicodedata
+import uuid
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from io import BytesIO
@@ -27,13 +28,14 @@ from openpyxl.styles import Font
 
 from app.core.config import settings
 from app.domain.models import Exception_, OCRResult
+from app.infrastructure.aprendizaje import DEFAULT_APRENDIZAJE, Aprendizaje
 from app.infrastructure.files import UploadedDoc
-from app.services.catalog_service import DEFAULT_CATALOG, LaborCatalog
+from app.services.catalog_service import DEFAULT_CATALOG, LaborCatalog, normalize
 from app.services.excel_service import to_int
 from app.services.ocr_service import PLANILLA_SCHEMA, OCRService
 from app.services.resultados import PhotoResult, analizar_en_paralelo, primer_fallo
 from app.services.semaforo import Marcas, fecha_fuera_de_periodo
-from app.services.trabajador_service import DEFAULT_TRABAJADORES, TrabajadorCatalog
+from app.services.trabajador_service import DEFAULT_TRABAJADORES, TrabajadorCatalog, solo_digitos
 from app.services.validation_service import JevValidationService
 
 COLUMNS = [
@@ -52,6 +54,10 @@ COLUMNS = [
     ("observaciones", "Observaciones"),
     ("archivo", "Archivo origen"),
 ]
+HOJA = "Mano de obra"
+# Columna oculta que enlaza cada fila con lo que leyó el OCR (Cargar Excel Corregido).
+ID_TITULO = "ID fila"
+CAMPOS_APRENDIBLES = ("finca", "labor", "personal", "cedula")
 COL = {key: chr(ord("A") + i) for i, (key, _) in enumerate(COLUMNS)}
 
 SYSTEM_PROMPT = (
@@ -127,6 +133,11 @@ def _conf(d: dict | None) -> int:
         return 0
 
 
+def clave_trabajador(nombre, cedula) -> str:
+    """Lectura completa (nombre + cédula): un nombre suelto puede ser de varias personas."""
+    return f"{normalize(nombre)}|{solo_digitos(cedula) or ''}"
+
+
 @dataclass
 class PlanillaResult:
     xlsx: bytes
@@ -139,6 +150,7 @@ class PlanillaResult:
 class PlanillaService:
     catalog: LaborCatalog = DEFAULT_CATALOG
     trabajadores: TrabajadorCatalog = DEFAULT_TRABAJADORES
+    aprendizaje: Aprendizaje = DEFAULT_APRENDIZAJE
 
     def __init__(self) -> None:
         self.ocr = OCRService()
@@ -181,6 +193,7 @@ class PlanillaService:
 
         if _conf(data.get("finca")) < thr:
             hoja.claro("finca")
+        finca_ocr = finca
         finca, finca_oficial = self._check_finca(finca, filename, exc, hoja)
 
         nota = _val(data.get("nota"))
@@ -210,6 +223,7 @@ class PlanillaService:
                 "total": None,  # fórmula al escribir
                 "observaciones": " | ".join(x for x in (nota, get("cultivo")) if x) or None,
                 "archivo": filename,
+                "_finca_ocr": finca_ocr,
                 "_total_escrito": total_escrito,
                 "_cantidad": cantidad,
             }
@@ -248,6 +262,9 @@ class PlanillaService:
             return finca, None
         if not self.catalog.enabled:
             return finca, None
+        conocida = self.aprendizaje.buscar("finca", "", normalize(finca))
+        if conocida in self.catalog.fincas:
+            return conocida, conocida
         m = self.catalog.match_finca(finca)
         if m.score >= settings.labor_match_ok and not m.empate:
             return m.oficial, m.oficial
@@ -273,7 +290,11 @@ class PlanillaService:
         row["_personal_ocr"], row["_cedula_ocr"] = leido["personal"], leido["cedula"]
         if not any(leido.values()):
             return
-        res = self.trabajadores.resolver(leido["personal"], leido["cedula"], finca_oficial)
+        if all(leido.values()) and (t := self.trabajadores.por_cedula(
+                self.aprendizaje.buscar("trabajador", "", clave_trabajador(*leido.values())))):
+            res = self.trabajadores.resolver(t.nombre, t.cedula, finca_oficial)  # conserva el aviso de préstamo
+        else:
+            res = self.trabajadores.resolver(leido["personal"], leido["cedula"], finca_oficial)
         if res is None:  # sin maestro cargado
             return
         if res.nivel == "ambar":
@@ -297,6 +318,10 @@ class PlanillaService:
         leida = row["labor"]
         row["_labor_ocr"] = leida
         if not leida or not self.catalog.enabled:
+            return
+        conocida = self.aprendizaje.buscar("labor", finca_oficial, normalize(leida)) if finca_oficial else None
+        if conocida in self.catalog.por_finca.get(finca_oficial, ()):
+            row["labor"] = conocida
             return
         m = self.catalog.match_labor(finca_oficial, leida)
         donde = f"en {finca_oficial}" if finca_oficial else "en el diccionario general"
@@ -408,7 +433,20 @@ class PlanillaService:
             all_rows += rows
             all_reviews += reviews
             exceptions += exc
+        self._registrar(all_rows)
         return self.to_excel(all_rows, all_reviews, exceptions)
+
+    def _registrar(self, rows: list[dict]) -> None:
+        """Guarda lo leído vs. lo exportado y asigna el ID de fila, si hay base disponible."""
+        if not self.aprendizaje.enabled:
+            return
+        ids = [uuid.uuid4().hex for _ in rows]
+        texto = lambda v: None if v in (None, "") else str(v)  # noqa: E731
+        lecturas = [{"fila_id": fid, "campo": c, "leido": texto(r.get(f"_{c}_ocr")), "exportado": texto(r[c])}
+                    for fid, r in zip(ids, rows) for c in CAMPOS_APRENDIBLES]
+        if self.aprendizaje.guardar_lecturas(lecturas):
+            for fid, r in zip(ids, rows):
+                r["_id"] = fid
 
     def process(self, docs: list[UploadedDoc], workers: int | None = None) -> PlanillaResult:
         """analizar + armar. Todo-o-nada (contrato del endpoint REST): si algún doc falla se
@@ -421,7 +459,7 @@ class PlanillaService:
     def to_excel(rows: list[dict], reviews: list[set], exceptions: list[Exception_]) -> PlanillaResult:
         wb = Workbook()
         ws = wb.active
-        ws.title = "Mano de obra"
+        ws.title = HOJA
         ws.append([title for _, title in COLUMNS])
         for c in ws[1]:
             c.font = Font(bold=True)
@@ -460,6 +498,13 @@ class PlanillaService:
 
         for col, w in zip("ABCDEFGHIJKLMN", (12, 12, 30, 14, 8, 22, 11, 6, 8, 12, 12, 14, 30, 40)):
             ws.column_dimensions[col].width = w
+
+        if any(row.get("_id") for row in rows):
+            col_id = chr(ord("A") + len(COLUMNS))
+            ws[f"{col_id}1"] = ID_TITULO
+            for idx, row in enumerate(rows):
+                ws[f"{col_id}{idx + 2}"] = row.get("_id")
+            ws.column_dimensions[col_id].hidden = True
 
         ws2 = wb.create_sheet("Excepciones")
         ws2.append(["Tipo", "Detalle", "Archivo", "Hoja", "Fila"])

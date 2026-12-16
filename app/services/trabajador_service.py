@@ -146,6 +146,10 @@ class TrabajadorCatalog:
     def enabled(self) -> bool:
         return bool(self.trabajadores)
 
+    def por_cedula(self, cedula) -> Trabajador | None:
+        i = self._por_cedula.get(solo_digitos(cedula))
+        return None if i is None else self.trabajadores[i]
+
     def resolver(self, nombre: str | None, cedula, finca_oficial: str | None = None) -> Resolucion | None:
         """None si no hay maestro cargado (no se puede opinar)."""
         if not self.enabled:
