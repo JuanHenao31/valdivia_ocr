@@ -31,6 +31,7 @@ async def process_planillas(
     summary = {
         "rows": result.rows,
         "yellow_cells": result.yellow_cells,
+        "amber_cells": result.amber_cells,
         "exceptions": [e.model_dump() for e in result.exceptions],
     }
     return StreamingResponse(

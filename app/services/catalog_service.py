@@ -15,6 +15,7 @@ from app.domain.labor_data import FINCAS, LABORES_GENERAL, LABORES_POR_FINCA
 
 _STOP = {"DE", "LA", "EL", "DEL", "LOS", "LAS", "Y", "EN", "A"}
 _STEM = 5
+_MARGEN_EMPATE = 2  # puntos de similitud
 
 
 def normalize(s: str | None) -> str:
@@ -44,16 +45,21 @@ def similarity(a: str | None, b: str | None) -> int:
 class Match:
     oficial: str | None  # mejor candidato del diccionario (None si no hay candidatos)
     score: int
+    empate: str | None = None  # otro candidato casi igual de parecido (elección ambigua)
 
 
 def best_match(text: str | None, candidates: list[str]) -> Match:
-    best = Match(None, 0)
+    best, segundo = Match(None, 0), Match(None, 0)
     for c in candidates:
         sc = similarity(text, c)
+        if sc == 100:
+            return Match(c, sc)  # texto idéntico: no hay ambigüedad
         if sc > best.score:
-            best = Match(c, sc)
-            if sc == 100:
-                break
+            best, segundo = Match(c, sc), best
+        elif sc > segundo.score:
+            segundo = Match(c, sc)
+    if segundo.oficial and best.score - segundo.score <= _MARGEN_EMPATE:
+        best.empate = segundo.oficial
     return best
 
 

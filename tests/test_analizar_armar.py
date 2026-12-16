@@ -146,7 +146,8 @@ def test_planilla_equivalencia_con_process_anterior(monkeypatch):
     viejo = svc.to_excel(rows, revs, exc)
     nuevo = svc.armar(svc.analizar(docs, workers=8))
     assert _cells(nuevo.xlsx) == _cells(viejo.xlsx)
-    assert (nuevo.rows, nuevo.yellow_cells, nuevo.exceptions) == (viejo.rows, viejo.yellow_cells, viejo.exceptions)
+    assert (nuevo.rows, nuevo.yellow_cells, nuevo.amber_cells, nuevo.exceptions) == (
+        viejo.rows, viejo.yellow_cells, viejo.amber_cells, viejo.exceptions)
 
 
 def _pipe(ocr):
@@ -201,6 +202,7 @@ def test_pipeline_equivalencia_con_process_anterior(monkeypatch):
             if i in pos:
                 dr.written_sheet, dr.written_row = pos[i]
     result.yellow_cells, result.exceptions = fill.yellow_cells, fill.exceptions
+    result.amber_cells = fill.amber_cells
 
     p2 = _pipe(PipeOCR(jitter=True))
     xlsx, nuevo = p2.armar(p2.analizar(DOCS))

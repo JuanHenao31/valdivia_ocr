@@ -137,5 +137,6 @@ class DocumentPipeline:
                     dr.written_sheet, dr.written_row = pos[i]
 
         result.yellow_cells = fill.yellow_cells
+        result.amber_cells = fill.amber_cells
         result.exceptions = fill.exceptions
         return fill.xlsx, result

@@ -40,7 +40,7 @@ class Settings(BaseSettings):
     pipeline_workers: int = 8
 
     # Precio plátano ($/kg). Las remisiones/báscula no traen precio. General + por cliente:
-    # PLATANO_PRECIOS_CLIENTE="CUATRO CIELOS=1200;OTRO=1100". Sin precio -> celda amarilla.
+    # PLATANO_PRECIOS_CLIENTE="CUATRO CIELOS=1200;OTRO=1100". Sin precio -> celda ámbar.
     platano_precio_kg: int | None = None
     platano_precios_cliente: str = ""
 
@@ -61,14 +61,16 @@ class Settings(BaseSettings):
             return self.platano_precios[cliente.strip().upper()]
         return self.platano_precio_kg
 
-    # Umbrales para marcar celda en amarillo (revisión humana)
+    # Umbrales del semáforo (app/services/semaforo.py)
     ocr_conf_threshold: int = 70  # 0-100, confianza auto-reportada por el OCR
     jev_support_threshold: float = 0.7  # 0-1, confianza calibrada de Jev
     # Diccionario finca/labor (app/data/labores_por_finca.json), similitud 0-100:
-    # >= ok -> se corrige al nombre oficial sin amarillo; >= review -> oficial pero amarillo;
-    # menor -> se deja lo leído en amarillo.
-    labor_match_ok: int = 90
+    # >= ok -> nombre oficial en blanco; >= review -> oficial en amarillo claro;
+    # menor -> se deja lo leído en ámbar con nota.
+    labor_match_ok: int = 95
     labor_match_review: int = 75
+    # Ventana móvil de fechas aceptadas (días calendario hacia atrás); más antigua -> ámbar.
+    fecha_max_antiguedad_dias: int = 30
 
     # Clasificación de documentos entrantes (webhook): modelo barato para leer el encabezado.
     classifier_model: str = "gpt-4o-mini"

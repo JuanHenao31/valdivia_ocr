@@ -9,3 +9,6 @@ business/
 
 # Datos reales del cliente: nunca versionar
 test_data/
+
+# Maestro de trabajadores (nombres y cédulas reales)
+app/data/trabajadores.json

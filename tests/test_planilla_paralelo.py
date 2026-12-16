@@ -88,6 +88,7 @@ def test_mismo_resultado_que_secuencial():
     par = _svc(FakeOCR(delay=0.01)).process(_docs(12), workers=8)
     assert par.rows == seq.rows == 24
     assert par.yellow_cells == seq.yellow_cells
+    assert par.amber_cells == seq.amber_cells
     assert [e.model_dump() if hasattr(e, "model_dump") else vars(e) for e in par.exceptions] == \
            [e.model_dump() if hasattr(e, "model_dump") else vars(e) for e in seq.exceptions]
     assert _cells(par.xlsx) == _cells(seq.xlsx)

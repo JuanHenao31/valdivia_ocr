@@ -58,6 +58,7 @@ class FakeExcel:
             liquidacion_pos={i: ("L", i + 2) for i in range(len(liq))},
             bascula_pos={},
             yellow_cells=[],
+            amber_cells=[],
             exceptions=[],
         )
 
