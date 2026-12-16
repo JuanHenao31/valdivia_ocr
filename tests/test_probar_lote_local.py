@@ -24,12 +24,12 @@ class FakeClassifier:
 
 class FakePlanillas:
     def process(self, docs):
-        return SimpleNamespace(xlsx=b"xlsx-planillas", rows=3, yellow_cells=[], exceptions=[])
+        return SimpleNamespace(xlsx=b"xlsx-planillas", rows=3, yellow_cells=[], amber_cells=[], exceptions=[])
 
 
 class FakePipeline:
     def process(self, docs):
-        return b"xlsx-docs", SimpleNamespace(documents=[], yellow_cells=[1], exceptions=[])
+        return b"xlsx-docs", SimpleNamespace(documents=[], yellow_cells=[1], amber_cells=[], exceptions=[])
 
 
 def test_harness_local(tmp_path, monkeypatch):
@@ -106,7 +106,7 @@ class FakePlanillasPorFoto:
     def armar(self, results):
         self.armados.append([r.filename for r in results])
         xlsx = self.salidas.pop(0) if self.salidas else _xlsx_planilla(["Jornal"])
-        return SimpleNamespace(xlsx=xlsx, rows=1, yellow_cells=[], exceptions=[])
+        return SimpleNamespace(xlsx=xlsx, rows=1, yellow_cells=[], amber_cells=[], exceptions=[])
 
     def extra(self):  # método futuro: debe atravesar el envoltorio vía __getattr__
         return "ok"

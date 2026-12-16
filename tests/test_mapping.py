@@ -140,7 +140,7 @@ def rem_pa206(**over):
     base = dict(cultivo="PLATANO", finca="LA PALMA", remision_prefijo="PA", remision_num=206,
                 fecha="2026-10-23", cliente="CUATRO CIELOS", placa="WOK917", variedad="HARTON",
                 kg_despachados=7567, canastillas=375,
-                lotes=[{"lote": 3, "canastillas": None, "kg": 299}, {"lote": 4, "canastillas": None, "kg": 1334}])
+                lotes=[{"lote": 3, "canastillas": None, "kg": 299}, {"lote": 4, "canastillas": None, "kg": 7268}])
     base.update(over)
     return _doc("Remision PA-206.jpeg", **base)
 
@@ -158,7 +158,7 @@ def test_platano_row(monkeypatch):
     res = ExcelService().fill([rem_pa206()], [], [bas_pa206()])
     ws = _ws(res, settings.sheet_name_platano)
     assert [ws[f"{c}3"].value for c in "BCDEFGHIJK"] == [
-        42, 206, "CUATRO CIELOS", "WOK917", "HARTON", 7567, 1200, "=G3*H3", 375, "3 - 299 KG\n4 - 1334 KG"]
+        42, 206, "CUATRO CIELOS", "WOK917", "HARTON", 7567, 1200, "=G3*H3", 375, "3 - 299 KG\n4 - 7268 KG"]
     assert res.yellow_cells == []
     assert res.exceptions == []
 

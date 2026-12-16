@@ -1,6 +1,6 @@
 """Diccionario finca/labor: corrección al nombre oficial y celdas amarillas."""
 
-from app.services.catalog_service import DEFAULT_CATALOG, LaborCatalog, similarity
+from app.services.catalog_service import DEFAULT_CATALOG, LaborCatalog, best_match, similarity
 from app.services.planilla_service import PlanillaService
 from tests.test_planilla import planilla, svc, v
 
@@ -75,3 +75,26 @@ def test_finca_fuzzy_and_unknown():
 def test_empty_catalog_disables_check():
     rows, reviews, exc = with_cat(LaborCatalog({})).build_rows(planilla(filas=[fila("Volar cometa")]), "p.jpeg")
     assert rows[0]["labor"] == "Volar cometa" and "labor" not in reviews[0] and exc == []
+
+
+def test_best_match_tie_reports_the_other_candidate():
+    # La raíz (5 letras) no distingue MAESTRO de MAESTROS: la elección es ambigua.
+    m = best_match("maestrando", ["MAESTRO", "MAESTROS", "RIEGO"])
+    assert (m.oficial, m.empate) == ("MAESTRO", "MAESTROS")
+
+
+def test_exact_text_is_never_a_tie():
+    for texto in ("Maestro", "Maestros"):
+        m = best_match(texto, ["MAESTROS", "MAESTRO"])
+        assert (m.oficial, m.score, m.empate) == (texto.upper(), 100, None)
+
+
+def test_clear_winner_is_not_a_tie():
+    m = best_match("Deshojando", CAT.por_finca["GINEBRA"])
+    assert m.oficial == "DESHOJE" and m.empate is None
+
+
+def test_tied_labor_is_suggested_but_marked():
+    cat = LaborCatalog({"GINEBRA": ["MAESTRO", "MAESTROS"]})
+    rows, reviews, _ = with_cat(cat).build_rows(planilla(filas=[fila("maestrando")]), "p.jpeg")
+    assert rows[0]["labor"] == "MAESTRO" and "labor" in reviews[0]

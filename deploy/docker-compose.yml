@@ -3,32 +3,57 @@
 # La imagen la construye GitHub Actions y la publica en GHCR; aquí no se compila. El servidor
 # solo hace `docker compose pull && up -d` (ver .github/workflows/deploy.yml).
 #
-# Sin base de datos: el servicio es stateless salvo los Excel generados, que viven en el
-# volumen `outputs` (los enlaces de descarga que se mandan por WhatsApp apuntan ahí).
+# Persistencia: los Excel generados (volumen `outputs`; los enlaces de WhatsApp apuntan ahí) y
+# la base propia `db` con lecturas y alias (volumen `pg_data`). La base no publica puertos.
 #
 # TLS y reverse proxy los hace el Caddy COMPARTIDO (el de inmobiliaria), que alcanza esta app
 # por la red externa `techapoli_web` con el alias `ocr-excel-app`.
 
 services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ocr_excel
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD en /opt/ocr-excel/.env}
+      POSTGRES_DB: ocr_excel
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ocr_excel -d ocr_excel"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   app:
     image: ${IMAGE:-ghcr.io/juanhenao31/ocr-excel:latest}
     container_name: ocr-excel-app
     restart: unless-stopped
     env_file:
       - .env
+    environment:
+      DATABASE_URL: postgresql://ocr_excel:${POSTGRES_PASSWORD}@db:5432/ocr_excel
+    depends_on:
+      db:
+        condition: service_healthy
     volumes:
       - outputs:/data/outputs
     expose:
       - "8010"
     networks:
+      internal:
       web:
         aliases:
           - ocr-excel-app
 
 networks:
+  internal:
   web:
     name: techapoli_web
     external: true
 
 volumes:
+  pg_data:
   outputs:

@@ -8,8 +8,9 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 
-from app.api.deps import get_planilla_service
+from app.api.deps import exigir_admin, get_corregido_service, get_planilla_service
 from app.infrastructure.files import UploadedDoc
+from app.services.corregido_service import CorregidoService, ExcelNoReconocido
 from app.services.planilla_service import PlanillaService
 
 router = APIRouter(tags=["planillas"])
@@ -31,6 +32,7 @@ async def process_planillas(
     summary = {
         "rows": result.rows,
         "yellow_cells": result.yellow_cells,
+        "amber_cells": result.amber_cells,
         "exceptions": [e.model_dump() for e in result.exceptions],
     }
     return StreamingResponse(
@@ -41,3 +43,17 @@ async def process_planillas(
             "X-Process-Summary": json.dumps(summary, ensure_ascii=True, default=str),
         },
     )
+
+
+@router.post("/planillas/corregido", dependencies=[Depends(exigir_admin)])
+def cargar_corregido(
+    file: Annotated[UploadFile, File(description="Excel de planillas ya revisado")],
+    service: Annotated[CorregidoService, Depends(get_corregido_service)],
+) -> dict:
+    """Aprende alias de las celdas que el revisor cambió. Informa qué aprendió y qué no, y por qué."""
+    if not service.aprendizaje.enabled:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "DATABASE_URL no está configurada.")
+    try:
+        return service.cargar(file.file.read()).a_dict()
+    except ExcelNoReconocido as e:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e)) from e

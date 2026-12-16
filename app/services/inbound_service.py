@@ -357,6 +357,11 @@ class InboundService:
         return self._resultado(ruta, len(docs), servicio.process(docs))
 
     @staticmethod
+    def _resumen_celdas(r) -> str:
+        ambar = len(r.amber_cells)
+        return f"Por confirmar (amarillo claro): {len(r.yellow_cells) - ambar}. Por corregir (ámbar): {ambar}."
+
+    @staticmethod
     def _resultado(ruta: str, n: int, salida) -> Resultado:
         """Guarda el Excel producido por process/armar y arma el resumen."""
         if ruta == RUTA_PLANILLAS:
@@ -364,7 +369,7 @@ class InboundService:
             nombre = storage.guardar(r.xlsx, "planillas_mano_de_obra.xlsx")
             resumen = (
                 f"✅ {n} planilla(s) procesada(s) ({r.rows} filas). "
-                f"Celdas a revisar (amarillo): {len(r.yellow_cells)}. Excepciones: {len(r.exceptions)}."
+                f"{InboundService._resumen_celdas(r)} Excepciones: {len(r.exceptions)}."
             )
             return Resultado(None, nombre, resumen)
         xlsx, summary = salida
@@ -372,7 +377,7 @@ class InboundService:
         tipos = ", ".join(sorted({d.doc_type.value for d in summary.documents})) or "documentos"
         resumen = (
             f"✅ {n} documento(s) procesado(s) ({tipos}). "
-            f"Celdas a revisar (amarillo): {len(summary.yellow_cells)}. "
+            f"{InboundService._resumen_celdas(summary)} "
             f"Excepciones: {len(summary.exceptions)}."
         )
         return Resultado(None, nombre, resumen)

@@ -258,7 +258,7 @@ class FakePipeline:
 
         self.armados.append([r.filename for r in results])
         s = SimpleNamespace(documents=[SimpleNamespace(doc_type=DocumentType.REMISION)],
-                            yellow_cells=["A1"], exceptions=[])
+                            yellow_cells=["A1"], amber_cells=[], exceptions=[])
         return b"xlsx2", s
 
 

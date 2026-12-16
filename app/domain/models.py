@@ -73,6 +73,7 @@ class ProcessResult(BaseModel):
     """Resumen global de un request de procesamiento."""
 
     documents: list[DocumentResult] = Field(default_factory=list)
-    yellow_cells: list[str] = Field(default_factory=list)  # ej. ["Plantilla Limón!E4"]
+    yellow_cells: list[str] = Field(default_factory=list)  # todas las marcadas, ej. ["Plantilla Limón!E4"]
+    amber_cells: list[str] = Field(default_factory=list)  # subconjunto ámbar (corrección obligatoria)
     exceptions: list[Exception_] = Field(default_factory=list)
     jev_enabled: bool = False

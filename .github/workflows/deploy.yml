@@ -6,12 +6,15 @@ name: Deploy
 on:
   push:
     branches: [main]
+  # En los PR solo corren los tests; no se publica ni se despliega.
+  pull_request:
+    branches: [main]
   # Permite lanzar un despliegue a mano desde la pestaña Actions.
   workflow_dispatch:
 
 # Un despliegue a la vez: dos pushes seguidos no pisan el `up -d` del otro.
 concurrency:
-  group: deploy-ocr-excel-prod
+  group: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.number) || 'deploy-ocr-excel-prod' }}
   cancel-in-progress: false
 
 env:
@@ -23,6 +26,15 @@ jobs:
   # No se publica una imagen si los tests (mapeo Excel, planillas, webhook) no pasan.
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: test
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:test@localhost:5432/postgres
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -34,6 +46,7 @@ jobs:
 
   build-and-push:
     needs: test
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read

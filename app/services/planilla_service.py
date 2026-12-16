@@ -6,17 +6,20 @@ Vr Unit, Total, Observaciones) + Finca, Cédula y Archivo origen (trazabilidad).
 
 Reglas:
 - Fecha labor = Año + Semana (%U, domingo primer día) + día de la semana. Si no hay semana,
-  NO se adivina el mes: queda vacía y amarilla.
+  NO se adivina el mes: queda vacía y en ámbar.
 - Modalidad = "Contrato" si hay cantidad a contrato ("11 hectáreas x 85.000"), si no "Jornal".
 - Total = fórmula (Rend x Vr Unit en contrato, Jor x Vr Unit en jornal). Si difiere del total
-  escrito en la planilla, se marca amarillo.
-- "?" o ilegible -> vacío + amarillo. Duplicados (cédula + fecha + labor) -> señalados.
+  escrito en la planilla, se marca en ámbar con ambos valores.
+- "?" o ilegible -> vacío + ámbar. Confianza baja o lecturas distintas -> amarillo claro. Duplicados (cédula + fecha + labor) -> señalados.
 - Finca y Labor se contrastan con el diccionario de Valdivia (app/data/labores_por_finca.json):
-  coincidencia alta -> nombre oficial; media -> oficial en amarillo; baja -> lo leído en amarillo.
+  coincidencia alta -> nombre oficial; media o ambigua -> oficial en claro; baja -> lo leído en ámbar.
+- Nombre y cédula se cruzan con el maestro de trabajadores (trabajador_service), si está cargado.
+- Colores y notas: app/services/semaforo.py.
 """
 
 import unicodedata
-from dataclasses import dataclass
+import uuid
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from io import BytesIO
 
@@ -25,11 +28,14 @@ from openpyxl.styles import Font
 
 from app.core.config import settings
 from app.domain.models import Exception_, OCRResult
+from app.infrastructure.aprendizaje import DEFAULT_APRENDIZAJE, Aprendizaje
 from app.infrastructure.files import UploadedDoc
-from app.services.catalog_service import DEFAULT_CATALOG, LaborCatalog
-from app.services.excel_service import YELLOW_FILL, to_int
+from app.services.catalog_service import DEFAULT_CATALOG, LaborCatalog, normalize
+from app.services.excel_service import to_int
 from app.services.ocr_service import PLANILLA_SCHEMA, OCRService
 from app.services.resultados import PhotoResult, analizar_en_paralelo, primer_fallo
+from app.services.semaforo import Marcas, fecha_fuera_de_periodo
+from app.services.trabajador_service import DEFAULT_TRABAJADORES, TrabajadorCatalog, solo_digitos
 from app.services.validation_service import JevValidationService
 
 COLUMNS = [
@@ -48,6 +54,10 @@ COLUMNS = [
     ("observaciones", "Observaciones"),
     ("archivo", "Archivo origen"),
 ]
+HOJA = "Mano de obra"
+# Columna oculta que enlaza cada fila con lo que leyó el OCR (Cargar Excel Corregido).
+ID_TITULO = "ID fila"
+CAMPOS_APRENDIBLES = ("finca", "labor", "personal", "cedula")
 COL = {key: chr(ord("A") + i) for i, (key, _) in enumerate(COLUMNS)}
 
 SYSTEM_PROMPT = (
@@ -123,16 +133,24 @@ def _conf(d: dict | None) -> int:
         return 0
 
 
+def clave_trabajador(nombre, cedula) -> str:
+    """Lectura completa (nombre + cédula): un nombre suelto puede ser de varias personas."""
+    return f"{normalize(nombre)}|{solo_digitos(cedula) or ''}"
+
+
 @dataclass
 class PlanillaResult:
     xlsx: bytes
     rows: int
     yellow_cells: list[str]
     exceptions: list[Exception_]
+    amber_cells: list[str] = field(default_factory=list)  # subconjunto de yellow_cells
 
 
 class PlanillaService:
     catalog: LaborCatalog = DEFAULT_CATALOG
+    trabajadores: TrabajadorCatalog = DEFAULT_TRABAJADORES
+    aprendizaje: Aprendizaje = DEFAULT_APRENDIZAJE
 
     def __init__(self) -> None:
         self.ocr = OCRService()
@@ -154,23 +172,34 @@ class PlanillaService:
         dia_sem, dia_mes = _val(data.get("dia_semana")), to_int(_val(data.get("dia_mes")))
 
         fecha = fecha_from_semana(anio, sem, dia_sem)
-        fecha_review = fecha is None or min(_conf(data.get("anio")), _conf(data.get("semana"))) < thr
+        # Marcas comunes a todas las filas de la hoja (fecha y finca).
+        hoja = Marcas()
+        if min(_conf(data.get(k)) for k in ("anio", "semana", "dia_semana")) < thr:
+            hoja.claro("fecha")
         if fecha is None:
+            hoja.ambar("fecha", f"Fecha incompleta: año={anio or '?'}, semana={sem or '?'}, día={dia_sem or '?'} {dia_mes or ''}".rstrip())
             exc.append(Exception_(tipo="Fecha incompleta",
                                   detalle=f"Año={anio} Semana={sem} Día={dia_sem} {dia_mes or ''}: no se puede fijar la fecha sin adivinar",
                                   archivo=filename))
         elif dia_mes and fecha.day != dia_mes:
-            fecha_review = True
+            hoja.ambar("fecha", f"La semana {sem} da {fecha:%d/%m/%Y}, pero la planilla dice día {dia_mes}.")
             exc.append(Exception_(tipo="Fecha inconsistente",
                                   detalle=f"Semana {sem} + {dia_sem} = {fecha:%d/%m/%Y}, pero la planilla dice día {dia_mes}",
                                   archivo=filename))
 
-        finca, finca_oficial, finca_review = self._check_finca(finca, filename, exc)
+        if nota_fecha := fecha_fuera_de_periodo(fecha):
+            hoja.ambar("fecha", nota_fecha)
+            exc.append(Exception_(tipo="Fecha fuera de periodo", detalle=nota_fecha, archivo=filename))
+
+        if _conf(data.get("finca")) < thr:
+            hoja.claro("finca")
+        finca_ocr = finca
+        finca, finca_oficial = self._check_finca(finca, filename, exc, hoja)
 
         nota = _val(data.get("nota"))
         rows, reviews = [], []
         for f in data.get("filas") or []:
-            review: set[str] = set()
+            review = Marcas()
             get = lambda k: _val(f.get(k))  # noqa: E731
             low = lambda k: _conf(f.get(k)) < thr  # noqa: E731
 
@@ -194,74 +223,120 @@ class PlanillaService:
                 "total": None,  # fórmula al escribir
                 "observaciones": " | ".join(x for x in (nota, get("cultivo")) if x) or None,
                 "archivo": filename,
+                "_finca_ocr": finca_ocr,
                 "_total_escrito": total_escrito,
                 "_cantidad": cantidad,
             }
             for key, src in (("personal", "nombre"), ("cedula", "cedula"), ("labor", "labor"),
                              ("jor", "jor"), ("vr_unit", "vr_unit")):
-                if row[key] in (None, "") or low(src):
-                    review.add(key)
+                review.campo(key, row[key], low(src))
+            if row["lote"] and low("lote"):
+                review.claro("lote")
             if modalidad == "Contrato":
                 for key in ("rend", "und"):
-                    if row[key] in (None, "") or low(key):
-                        review.add(key)
+                    review.campo(key, row[key], low(key))
                 review.discard("jor")  # en contrato la cantidad está en Rend, no en Jor
-            if fecha_review:
-                review.add("fecha")
             try:
                 calc = float(cantidad) * vr_unit if cantidad is not None and vr_unit is not None else None
             except (TypeError, ValueError):
                 calc = None
-            if calc is None or (total_escrito is not None and abs(calc - total_escrito) > 1):
-                review.add("total")
-                if calc is not None:
-                    exc.append(Exception_(tipo="Total no cuadra",
-                                          detalle=f"{row['personal']}: {cantidad} x {vr_unit} = {calc:,.0f} vs escrito {total_escrito:,}",
-                                          archivo=filename))
-            if finca_review:
-                review.add("finca")
+            if calc is None:  # el operando que falta ya va en ámbar; el total solo lo advierte
+                review.claro("total", "No se puede calcular: falta la cantidad o el valor unitario."
+                             + (f" Total escrito: {total_escrito:,}." if total_escrito is not None else ""))
+            elif total_escrito is not None and abs(calc - total_escrito) > 1:
+                cuenta = f"{cantidad} x {vr_unit} = {calc:,.0f} vs escrito {total_escrito:,}"
+                review.ambar("total", f"Total no cuadra: {cuenta}")
+                exc.append(Exception_(tipo="Total no cuadra", detalle=f"{row['personal']}: {cuenta}", archivo=filename))
+            for key in hoja:
+                review.heredar(hoja, key)
+            self._check_trabajador(row, finca_oficial, review, exc, filename)
             self._check_labor(row, finca_oficial, review, exc, filename)
             rows.append(row)
             reviews.append(review)
         return rows, reviews, exc
 
-    def _check_finca(self, finca, filename: str, exc: list) -> tuple:
-        """-> (finca a escribir, finca oficial o None, ¿amarilla?)."""
+    def _check_finca(self, finca, filename: str, exc: list, marcas: Marcas) -> tuple:
+        """-> (finca a escribir, finca oficial o None). Marca la columna si hay duda."""
         if not finca:
-            return finca, None, True
+            marcas.campo("finca", finca, True)
+            return finca, None
         if not self.catalog.enabled:
-            return finca, None, False
+            return finca, None
+        conocida = self.aprendizaje.buscar("finca", "", normalize(finca))
+        if conocida in self.catalog.fincas:
+            return conocida, conocida
         m = self.catalog.match_finca(finca)
-        if m.score >= settings.labor_match_ok:
-            return m.oficial, m.oficial, False
+        if m.score >= settings.labor_match_ok and not m.empate:
+            return m.oficial, m.oficial
         if m.score >= settings.labor_match_review:
+            marcas.claro("finca", self._nota_sugerencia(finca, m))
             exc.append(Exception_(tipo="Finca dudosa",
                                   detalle=f"OCR leyó '{finca}', se asumió '{m.oficial}' ({m.score}%)",
                                   archivo=filename))
-            return m.oficial, m.oficial, True
+            return m.oficial, m.oficial
+        marcas.ambar("finca", f"'{finca}' no está en el diccionario (más parecida: {m.oficial}, {m.score}%).")
         exc.append(Exception_(tipo="Finca no está en el diccionario",
                               detalle=f"'{finca}' (más parecida: {m.oficial} {m.score}%); labores validadas contra el listado general",
                               archivo=filename))
-        return finca, None, True
+        return finca, None
 
-    def _check_labor(self, row: dict, finca_oficial, review: set, exc: list, filename: str) -> None:
+    @staticmethod
+    def _nota_sugerencia(leido, m) -> str:
+        otra = f" También se parece a '{m.empate}'." if m.empate else ""
+        return f"OCR leyó '{leido}'; se sugiere '{m.oficial}' ({m.score}%).{otra}"
+
+    def _check_trabajador(self, row: dict, finca_oficial, review: Marcas, exc: list, filename: str) -> None:
+        leido = {"personal": row["personal"], "cedula": row["cedula"]}
+        row["_personal_ocr"], row["_cedula_ocr"] = leido["personal"], leido["cedula"]
+        if not any(leido.values()):
+            return
+        if all(leido.values()) and (t := self.trabajadores.por_cedula(
+                self.aprendizaje.buscar("trabajador", "", clave_trabajador(*leido.values())))):
+            res = self.trabajadores.resolver(t.nombre, t.cedula, finca_oficial)  # conserva el aviso de préstamo
+        else:
+            res = self.trabajadores.resolver(leido["personal"], leido["cedula"], finca_oficial)
+        if res is None:  # sin maestro cargado
+            return
+        if res.nivel == "ambar":
+            for key in leido:
+                review.ambar(key, res.nota)
+            exc.append(Exception_(tipo="Trabajador sin identificar",
+                                  detalle=f"{leido['personal'] or '?'} ({leido['cedula'] or 'sin cédula'}): {res.nota}",
+                                  archivo=filename))
+            return
+        row["personal"], row["cedula"] = res.nombre, res.cedula
+        for key, valor in leido.items():
+            if not valor and row[key]:  # el maestro completó lo que no se leyó: sugerencia, no vacío
+                review.discard(key)
+                review.claro(key, "No se leyó en la planilla; tomado del maestro de trabajadores.")
+        if res.nivel == "claro":
+            review.claro("personal", res.nota)
+            if leido["cedula"] and leido["cedula"] != res.cedula:
+                review.claro("cedula", f"OCR leyó '{leido['cedula']}'; se sugiere la del maestro.")
+
+    def _check_labor(self, row: dict, finca_oficial, review: Marcas, exc: list, filename: str) -> None:
         leida = row["labor"]
         row["_labor_ocr"] = leida
         if not leida or not self.catalog.enabled:
             return
+        conocida = self.aprendizaje.buscar("labor", finca_oficial, normalize(leida)) if finca_oficial else None
+        if conocida in self.catalog.por_finca.get(finca_oficial, ()):
+            row["labor"] = conocida
+            return
         m = self.catalog.match_labor(finca_oficial, leida)
         donde = f"en {finca_oficial}" if finca_oficial else "en el diccionario general"
-        if m.score >= settings.labor_match_ok:
+        if m.score >= settings.labor_match_ok and not m.empate:
             row["labor"] = m.oficial
             return
-        review.add("labor")
         if m.score >= settings.labor_match_review:
+            review.claro("labor", self._nota_sugerencia(leida, m))
             row["labor"] = m.oficial
             row["observaciones"] = " | ".join(x for x in (row["observaciones"], f"OCR leyó: {leida}") if x)
             exc.append(Exception_(tipo="Labor dudosa",
                                   detalle=f"{row['personal']}: OCR leyó '{leida}', se asumió '{m.oficial}' ({m.score}%) {donde}",
                                   archivo=filename))
         else:
+            review.ambar("labor", f"'{leida}' no está {donde} (más parecida: {m.oficial}, {m.score}%).")
             exc.append(Exception_(tipo="Labor no existe en finca",
                                   detalle=f"{row['personal']}: '{leida}' no está {donde} (más parecida: {m.oficial} {m.score}%)",
                                   archivo=filename))
@@ -278,7 +353,7 @@ class PlanillaService:
 
     def reconcile(self, a: tuple, b: tuple, filename: str):
         """Doble lectura: base = la lectura con más filas; cada fila se empareja con la otra
-        lectura por cédula (o posición) y los campos que difieren se marcan en amarillo."""
+        lectura por cédula (o posición) y los campos que difieren se marcan en amarillo claro."""
         (rows_a, rev_a, exc_a), (rows_b, _, _) = a, b
         if len(rows_b) > len(rows_a):
             (rows_a, rev_a, exc_a), (rows_b, _, _) = b, a
@@ -298,9 +373,13 @@ class PlanillaService:
             if other is None:
                 review.update({"personal", "cedula"})
                 continue
-            for key in ("fecha", "cedula", "lote", "jor", "rend", "und", "vr_unit", "modalidad"):
+            # labor y finca se comparan ya resueltas: dos grafías del mismo nombre oficial no difieren.
+            for key in ("fecha", "finca", "personal", "cedula", "lote", "labor", "jor", "rend", "und",
+                        "vr_unit", "modalidad", "_total_escrito"):
                 if not self._same(row[key], other[key]):
-                    review.add("total" if key == "modalidad" else key)
+                    a_txt, b_txt = (x[key] if x[key] not in (None, "") else "vacío" for x in (row, other))
+                    col = "total" if key in ("modalidad", "_total_escrito") else key
+                    review.claro(col, f"Dos lecturas distintas ({key.strip('_').replace('_', ' ')}): {a_txt} / {b_txt}.")
         return rows_a, rev_a, exc
 
     @staticmethod
@@ -326,9 +405,10 @@ class PlanillaService:
                 data = data2  # raw_text de la lectura usada como base (para Jev)
             rows, reviews, exc = self.reconcile((rows, reviews, exc), second, doc.filename)
         # Jev: soporte por campo de cada fila.
-        # Labor: se valida lo que leyó el OCR, no el nombre oficial del diccionario.
-        flat = {f"f{i}_{k}": r.get("_labor_ocr") if k == "labor" else r[k] for i, r in enumerate(rows)
-                for k in ("personal", "cedula", "labor", "vr_unit", "rend") if r[k] not in (None, "")}
+        # Nombre, cédula y labor: se valida lo que leyó el OCR, no el valor oficial del catálogo.
+        flat = {f"f{i}_{k}": leido for i, r in enumerate(rows)
+                for k in ("personal", "cedula", "labor", "vr_unit", "rend")
+                if (leido := r.get(f"_{k}_ocr", r[k])) not in (None, "")}
         if flat:
             for key, sup in self._jev_supports(data.get("raw_text") or "", flat).items():
                 if sup < settings.jev_support_threshold:
@@ -353,7 +433,20 @@ class PlanillaService:
             all_rows += rows
             all_reviews += reviews
             exceptions += exc
+        self._registrar(all_rows)
         return self.to_excel(all_rows, all_reviews, exceptions)
+
+    def _registrar(self, rows: list[dict]) -> None:
+        """Guarda lo leído vs. lo exportado y asigna el ID de fila, si hay base disponible."""
+        if not self.aprendizaje.enabled:
+            return
+        ids = [uuid.uuid4().hex for _ in rows]
+        texto = lambda v: None if v in (None, "") else str(v)  # noqa: E731
+        lecturas = [{"fila_id": fid, "campo": c, "leido": texto(r.get(f"_{c}_ocr")), "exportado": texto(r[c])}
+                    for fid, r in zip(ids, rows) for c in CAMPOS_APRENDIBLES]
+        if self.aprendizaje.guardar_lecturas(lecturas):
+            for fid, r in zip(ids, rows):
+                r["_id"] = fid
 
     def process(self, docs: list[UploadedDoc], workers: int | None = None) -> PlanillaResult:
         """analizar + armar. Todo-o-nada (contrato del endpoint REST): si algún doc falla se
@@ -366,12 +459,13 @@ class PlanillaService:
     def to_excel(rows: list[dict], reviews: list[set], exceptions: list[Exception_]) -> PlanillaResult:
         wb = Workbook()
         ws = wb.active
-        ws.title = "Mano de obra"
+        ws.title = HOJA
         ws.append([title for _, title in COLUMNS])
         for c in ws[1]:
             c.font = Font(bold=True)
 
         yellow: list[str] = []
+        amber: list[str] = []
         seen: dict[tuple, int] = {}
         for idx, (row, review) in enumerate(zip(rows, reviews)):
             r = idx + 2
@@ -385,18 +479,32 @@ class PlanillaService:
                 ws[f"{COL[key]}{r}"].number_format = '"$"#,##0'
             dup_key = (row["cedula"], row["fecha"], (row["labor"] or "").upper())
             if row["cedula"] and dup_key in seen:
-                review.add("cedula")
+                review.ambar("cedula", f"Posible duplicado: misma cédula, fecha y labor que la fila {seen[dup_key]}.")
                 exceptions.append(Exception_(tipo="Posible duplicado",
                                              detalle=f"{row['personal']} ({row['cedula']}) misma fecha y labor que la fila {seen[dup_key]}",
                                              archivo=row["archivo"], hoja=ws.title, fila=r))
             else:
                 seen[dup_key] = r
-            for key in review:
-                ws[f"{COL[key]}{r}"].fill = YELLOW_FILL
-                yellow.append(f"{COL[key]}{r}")
+            # Sin total escrito no hay con qué verificar la cuenta: solo preocupa si un operando
+            # es dudoso (incluye dudas de la doble lectura y de Jev, por eso se mira al final).
+            operandos = {"vr_unit", "rend" if row["modalidad"] == "Contrato" else "jor"}
+            if row.get("_total_escrito") is None and operandos & review:
+                review.claro("total", "Sin total escrito y con cantidad o valor unitario por verificar.")
+            for key in list(review):
+                ref = f"{COL[key]}{r}"
+                yellow.append(ref)
+                if review.pintar(ws[ref], key):
+                    amber.append(ref)
 
         for col, w in zip("ABCDEFGHIJKLMN", (12, 12, 30, 14, 8, 22, 11, 6, 8, 12, 12, 14, 30, 40)):
             ws.column_dimensions[col].width = w
+
+        if any(row.get("_id") for row in rows):
+            col_id = chr(ord("A") + len(COLUMNS))
+            ws[f"{col_id}1"] = ID_TITULO
+            for idx, row in enumerate(rows):
+                ws[f"{col_id}{idx + 2}"] = row.get("_id")
+            ws.column_dimensions[col_id].hidden = True
 
         ws2 = wb.create_sheet("Excepciones")
         ws2.append(["Tipo", "Detalle", "Archivo", "Hoja", "Fila"])
@@ -407,4 +515,5 @@ class PlanillaService:
 
         buf = BytesIO()
         wb.save(buf)
-        return PlanillaResult(xlsx=buf.getvalue(), rows=len(rows), yellow_cells=yellow, exceptions=exceptions)
+        return PlanillaResult(xlsx=buf.getvalue(), rows=len(rows), yellow_cells=yellow, exceptions=exceptions,
+                              amber_cells=amber)
